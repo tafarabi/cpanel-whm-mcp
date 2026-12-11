@@ -4,14 +4,30 @@
 
 **Talk to your cPanel / WHM server through an AI assistant. Safely.**
 
-Ask Claude, Cursor or any MCP-compatible AI agent about your hosting accounts in plain words,<br>
-and let it do routine jobs for you. It can only look around until you allow more.
+Ask Claude, Cursor or any MCP-compatible AI agent about your hosting in plain words, and let it handle<br>
+accounts, DNS, SSL, email, databases, files, WordPress, malware and migrations.<br>
+It can only look around until you allow more.
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D20-3c873a?style=flat-square)](https://nodejs.org) [![MCP](https://img.shields.io/badge/MCP-server-6f42c1?style=flat-square)](https://modelcontextprotocol.io) [![Default mode](https://img.shields.io/badge/default-read--only-0969da?style=flat-square)](#safety-first) [![Tested on](https://img.shields.io/badge/tested%20on-cPanel%2011.134-ff6c2c?style=flat-square)](#what-was-tested)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE) [![Node](https://img.shields.io/badge/node-%3E%3D20-3c873a?style=flat-square)](https://nodejs.org) [![MCP](https://img.shields.io/badge/MCP-server-6f42c1?style=flat-square)](https://modelcontextprotocol.io) [![Tools](https://img.shields.io/badge/tools-45-0969da?style=flat-square)](#all-tools) [![Default mode](https://img.shields.io/badge/default-read--only-1f6feb?style=flat-square)](#safety-first) [![Tested on](https://img.shields.io/badge/tested%20on-cPanel%2011.134-ff6c2c?style=flat-square)](#what-was-tested)
 
-<img src="docs/demo.gif" alt="Demo: an AI agent lists the biggest accounts, finds an expired SSL certificate, starts AutoSSL and previews a database delete before asking for confirmation" width="860">
+<img src="docs/demo.gif" alt="Demo: an AI agent runs a health check (server load, disk, memory, malware, outdated WordPress plugins), updates the plugins after a database backup, and previews a malware cleanup before asking for confirmation" width="860">
 
 </div>
+
+## At a glance
+
+| Area | What it covers |
+| --- | --- |
+| **Accounts** | List, search, biggest disk users, create, change plan, suspend, reset password, shell access, terminate |
+| **Domains and DNS** | Who owns a domain, is it live here (Cloudflare aware), read and edit zone records, remove domains |
+| **SSL** | Certificate expiry per domain, AutoSSL problems, run AutoSSL |
+| **Email** | Mailboxes with size and quota, forwarders, create and delete |
+| **Databases** | Sizes and users, create databases and users, delete |
+| **Files** | Browse, read and edit text files with automatic backups, delete into a trash folder |
+| **WordPress** | Find sites, health check, updates with database backup, plugin on or off, debug and maintenance mode, admin password |
+| **Security** | Imunify360 malware findings, scans and cleanup |
+| **Migrations** | Copy accounts from another cPanel server, with a preview of sizes and conflicts |
+| **Server** | cPanel version, load, disk space, memory, services that are down |
 
 ## What can you do with it?
 
@@ -99,6 +115,19 @@ Settings, Developer, Edit Config, then add this to `claude_desktop_config.json` 
 <summary><b>Cursor</b></summary>
 
 Put the same `mcpServers` block as for Claude Desktop in `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (one project). Do not commit a file that contains your token.
+
+</details>
+
+<details>
+<summary><b>Root server with the SSH extras</b> (memory, WordPress, malware, file delete)</summary>
+
+Add the path to a root SSH private key that can log in to the server:
+
+```bash
+claude mcp add cpanel -e CPANEL_HOST=server.example.com -e CPANEL_USER=root \
+  -e CPANEL_TOKEN=YOUR_API_TOKEN -e CPANEL_SSH_KEY=/home/you/.ssh/server_key \
+  -- npx -y cpanel-whm-mcp
+```
 
 </details>
 
