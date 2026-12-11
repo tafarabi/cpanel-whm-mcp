@@ -22,15 +22,21 @@ Once connected, you just ask. For example:
 | "Which accounts use the most disk?" | Lists accounts sorted by disk use, with plan and owner |
 | "Who owns example.com, and is it live on this server?" | Finds the account and checks where public DNS points |
 | "Are any SSL certificates expired or about to expire?" | Shows each certificate, days left, and AutoSSL problems |
-| "Is the server healthy?" | cPanel version, load average, services that are down |
+| "Is the server healthy?" | cPanel version, load, disk space, memory, services that are down |
 | "Show me the DNS records of example.com" | Reads the zone, record by record |
 | "Create an account for newclient.com on the 5gb plan" | Creates it and gives you the login *(write mode)* |
 | "Add an A record for shop pointing to 203.0.113.7" | Changes the zone and shows before and after *(write mode)* |
 | "Create info@example.com with a 2 GB mailbox" | Creates the mailbox and gives you the password *(write mode)* |
 | "Suspend the account of unpaid.com" | Suspends it, with a reason *(write mode)* |
+| "Which WordPress sites need updates?" | Lists WordPress installs, versions, plugins with updates waiting |
+| "Update the plugins on shop.com" | Backs up the database, then updates *(write mode)* |
+| "The site shows a white screen, turn off the plugin that broke it" | Deactivates one plugin *(write mode)* |
+| "Which accounts have malware?" | Imunify360 findings, most infected accounts first |
+| "Show me the .htaccess of example.com" | Reads the file; edits keep a backup of the old version *(write mode)* |
+| "Move client1 and client2 over from my old server" | Previews sizes and conflicts, then copies the accounts *(write mode)* |
 | "Delete the old database shop_old" | Shows what would be lost first, and deletes only after you say yes *(destructive mode)* |
 
-Works for **server owners (root)**, **resellers** and **single cPanel accounts**. You connect with an API token, never a password.
+Works for **server owners (root)**, **resellers** and **single cPanel accounts**. You connect with an API token, never a password. A few extras (memory, WordPress repairs, malware scans, shell type, safe file delete) use an optional root SSH key.
 
 ## Safety first
 
@@ -43,6 +49,7 @@ Giving an AI agent a production hosting server needs limits, so they are built i
 | **Deleting needs a second permission** | `CPANEL_MODE=destructive` enables deletes. Even then, every delete is a dry-run first: the agent sees exactly what would be lost and gets a one-time code. Nothing is deleted until a second call with that code, within 10 minutes. |
 | **Account allow-list** | `CPANEL_ACCOUNTS=client1,client2` keeps the agent away from every other account, checked before any request is sent. |
 | **Inputs are checked** | Usernames, domains, emails, IPs, record types and database names are validated. The SOA record can not be touched. |
+| **Backups before risky changes** | WordPress updates dump the database first. File edits keep the previous version. Deleted files go to a trash folder, not into the void. |
 | **Server text is treated as data** | Domain names, mailbox names and DNS text can never change what the agent is allowed to do. |
 | **No secrets in URLs** | All API calls are POST, so passwords do not end up in server access logs. |
 
@@ -133,85 +140,109 @@ claude mcp add cpanel -e CPANEL_HOST=server.example.com -e CPANEL_USER=root \
 | `CPANEL_ACCOUNTS` | | Comma list of usernames the agent may touch. Empty means all the token can see |
 | `CPANEL_PORT` | | Defaults to 2087 for `whm`, 2083 for `cpanel` |
 | `CPANEL_INSECURE_TLS` | | `1` to accept a self-signed certificate. Only if you must |
+| `CPANEL_SSH_KEY` | | Path to a root SSH private key. Turns on the SSH extras below |
+| `CPANEL_SSH_USER` | | Defaults to `root` |
+| `CPANEL_SSH_PORT` | | Defaults to `22` |
+| `CPANEL_SSH_HOST` | | Defaults to `CPANEL_HOST` |
+
+### Optional SSH extras
+
+The cPanel API can not do everything. With `CPANEL_SSH_KEY` set (root servers only), you also get: server memory, choosing a jailed or normal shell, WordPress health and repairs through wp-cli, Imunify360 malware tools, and deleting files into a trash folder. Without it, those tools are simply not offered. Every command is fixed in the code, values are passed as separate quoted arguments, and WordPress commands run as the account's own user, not root.
 
 Tip: use a separate token for this tool so you can revoke it any time, and give it no more power than it needs (a reseller or single-account token where possible). A reseller token only ever sees the reseller's own accounts; cPanel itself enforces that.
 
 ## All tools
 
-With a WHM token, tools that work on one account accept the `user` or any `domain` of that account. With a cPanel token they work on that account only, and WHM-only tools are hidden.
+With a WHM token, tools that work on one account accept the `user` or any `domain` of that account. With a cPanel token they work on that account only, and WHM-only tools are hidden. Tools marked *SSH* appear only when `CPANEL_SSH_KEY` is set.
 
 <details open>
-<summary><b>Read</b>: always available (12)</summary>
+<summary><b>Read</b>: always available (19)</summary>
 
-| Tool | Token | What it does |
+| Tool | Needs | What it does |
 | --- | --- | --- |
-| `server_status` | WHM | cPanel version, load average, enabled services that are down |
+| `server_status` | WHM | cPanel version, load, disk per partition, services down, memory *(SSH)* |
 | `list_accounts` | WHM | Accounts with plan, owner, disk, suspended; search; sort by disk |
-| `account_details` | both | Owner, plan, IP, shell, suspension, disk and inode use vs limits |
+| `account_details` | | Owner, plan, IP, shell, suspension, disk and inode use vs limits |
 | `find_domain_owner` | WHM | Which account owns a domain |
 | `list_plans` | WHM | Hosting plans with their limits |
-| `list_domains` | both | Main, addon, parked and subdomains of an account |
-| `dns_zone` | both | Records of a zone with line numbers, optionally one type |
-| `check_domain_dns` | both | Does public DNS point the domain at this server |
-| `ssl_status` | both | Certificates, days to expiry, AutoSSL problems |
-| `email_overview` | both | Mailboxes with size and quota, forwarders |
-| `list_databases` | both | Databases with size and users, users with no database |
-| `list_backups` | both | Backups cPanel knows about for an account |
+| `list_domains` | | Main, addon, parked and subdomains of an account |
+| `dns_zone` | | Records of a zone with line numbers, optionally one type |
+| `check_domain_dns` | | Does public DNS point the domain here; spots Cloudflare |
+| `ssl_status` | | Certificates, days to expiry, AutoSSL problems |
+| `email_overview` | | Mailboxes with size and quota, forwarders |
+| `list_databases` | | Databases with size and users, users with no database |
+| `list_backups` | | Backups cPanel knows about for an account |
+| `list_files` | | Files in a folder with size, date, permissions |
+| `read_file` | | Read a text file up to 1 MB |
+| `wp_sites` | | WordPress installs and their versions |
+| `wp_status` | WHM, SSH | Updates, plugins, themes, debug, maintenance, admins |
+| `malware_overview` | WHM, SSH | Infected accounts according to Imunify360 |
+| `malware_findings` | WHM, SSH | Infected files of one account |
+| `migration_status` | WHM | Progress and log of an account migration |
 
 </details>
 
 <details>
-<summary><b>Write</b>: needs <code>CPANEL_MODE=write</code> (12)</summary>
+<summary><b>Write</b>: needs <code>CPANEL_MODE=write</code> (19)</summary>
 
-| Tool | Token | What it does |
+| Tool | Needs | What it does |
 | --- | --- | --- |
 | `create_account` | WHM | New account; returns login and generated password |
 | `change_plan` | WHM | Move an account to another plan |
 | `suspend_account` | WHM | Suspend an account, with a reason |
 | `unsuspend_account` | WHM | Lift a suspension |
 | `reset_password` | WHM | New cPanel password, generated or given |
-| `set_shell` | WHM | SSH shell on or off |
-| `run_autossl` | both | Start an AutoSSL check for an account |
-| `dns_update_records` | both | Add, edit and remove records in one step; shows before and after |
-| `create_mailbox` | both | Email account with quota; returns the password |
-| `create_forwarder` | both | Forward an address to another |
-| `create_database` | both | Database, account prefix added, optional full grant |
-| `create_database_user` | both | Database user, optional full access to one database |
+| `set_shell` | WHM | Shell off or on; jailed or normal *(SSH)* |
+| `run_autossl` | | Start an AutoSSL check for an account |
+| `dns_update_records` | | Add, edit and remove records in one step; shows before and after |
+| `create_mailbox` | | Email account with quota; returns the password |
+| `create_forwarder` | | Forward an address to another |
+| `create_database` | | Database, account prefix added, optional full grant |
+| `create_database_user` | | Database user, optional full access to one database |
+| `write_file` | | Create or replace a text file; old version kept as `.bak` |
+| `migrate_accounts` | WHM | Copy accounts from another cPanel server; preview first |
+| `wp_update` | WHM, SSH | Update core, plugins or themes, after a database backup |
+| `wp_plugin` | WHM, SSH | Activate or deactivate one plugin |
+| `wp_settings` | WHM, SSH | Debug logging and maintenance mode on or off |
+| `wp_reset_admin_password` | WHM, SSH | New password for a WordPress administrator |
+| `malware_scan` | WHM, SSH | Start an Imunify360 scan of an account |
 
 </details>
 
 <details>
-<summary><b>Destructive</b>: needs <code>CPANEL_MODE=destructive</code>, always dry-run first (4)</summary>
+<summary><b>Destructive</b>: needs <code>CPANEL_MODE=destructive</code>, always dry-run first (7)</summary>
 
-| Tool | Token | What it does |
+| Tool | Needs | What it does |
 | --- | --- | --- |
 | `terminate_account` | WHM | Delete an account with all files, mail, databases and DNS |
-| `delete_database` | both | Delete one database |
-| `delete_mailbox` | both | Delete one mailbox and its mail |
+| `remove_domain` | WHM | Remove an addon, alias or subdomain from its account; files stay |
+| `delete_database` | | Delete one database |
+| `delete_mailbox` | | Delete one mailbox and its mail |
 | `delete_dns_zone` | WHM | Delete a leftover zone that no account uses |
+| `delete_file` | WHM, SSH | Move a file or folder to `~/.trash-mcp` |
+| `malware_cleanup` | WHM, SSH | Let Imunify360 clean infected files (it keeps originals) |
 
 </details>
 
 ## What was tested
 
-On cPanel and WHM 11.134 (CloudLinux 9), with a root WHM API token, over HTTPS, through a real MCP client:
+On cPanel and WHM 11.134 (CloudLinux 9, LiteSpeed, Imunify360), with a root WHM API token and a root SSH key, over HTTPS, through a real MCP client:
 
 - **Every read tool** against a live production server.
-- **Every write and destructive tool** against a throwaway account made for the test, with the allow-list set to that account: create the account, change plan, suspend and unsuspend, reset password, toggle shell, run AutoSSL, add, edit and remove DNS records, create a mailbox, forwarder, database and database user, delete the mailbox and database, then terminate the account.
-- **The safety model** on the same server: changes to real accounts outside the allow-list were refused, wrong and reused confirm codes were refused, and so were the SOA record and invalid values.
+- **Every write and destructive tool except migrations** against a throwaway account made for the test, with the allow-list set to that account. This included a throwaway WordPress site for the WordPress tools (status, plugin update with database backup, plugin deactivate, debug and maintenance mode, admin password reset).
+- **The safety model** on the same server: changes to real accounts outside the allow-list were refused, wrong and reused confirm codes were refused, and so were the SOA record, paths with `..`, cPanel system folders and invalid values.
 
-**Not tested yet:** reseller tokens, single cPanel account tokens, cPanel versions other than 11.134, and the final delete step of `delete_dns_zone` (unit tests only). Reports from other setups are very welcome: please [open an issue](https://github.com/tafarabi/cpanel-whm-mcp/issues).
+**Not tested yet:** account migrations (needs a second server; unit tests only), reseller tokens, single cPanel account tokens, cPanel versions other than 11.134, and the final delete step of `delete_dns_zone` (unit tests only). Reports from other setups are very welcome: please [open an issue](https://github.com/tafarabi/cpanel-whm-mcp/issues).
 
 `npm test` runs the unit tests on recorded, scrubbed API responses. No server needed.
 
 ## Limits and known issues
 
-- Not included yet: file management, WordPress tools, malware scans, migrations.
-- `check_domain_dns` uses the DNS of the computer running the tool. Behind Cloudflare or another proxy, the A record will not match the server.
-- WHM API 1 does not expose server memory and disk totals, so `server_status` does not show them.
-- On some servers WHM's `servicestatus` call writes text into its HTTP headers, which no strict HTTP client can read. `server_status` then shows version and load and says the service list is unavailable.
-- `delete_dns_zone` only removes zones no account uses; cPanel refuses to delete the zone of a domain still on an account.
-- `set_shell` turns shell on with whatever shell type the server is set to give (jailed or normal).
+- Memory, jailed or normal shell, WordPress repairs, malware tools and file delete need the optional root SSH key; the cPanel API has no calls for them.
+- Malware tools need Imunify360 on the server. ClamAV is not supported.
+- `check_domain_dns` can not see the origin server behind Cloudflare; it says so and tells you where to check.
+- `delete_file` does not use cPanel's own trash: in testing, its API moved the whole parent folder instead of the one file.
+- On some servers WHM's `servicestatus` call writes text into its HTTP headers. The tool reads such responses with a lenient fallback.
 
 ## Development
 

@@ -1,7 +1,7 @@
 {
   "name": "cpanel-whm-mcp",
-  "version": "0.2.0",
-  "description": "Safe-by-default MCP server for cPanel and WHM: lets AI agents check accounts, domains, DNS, SSL, email, databases and backups. Read-only unless you opt in.",
+  "version": "0.3.0",
+  "description": "Safe-by-default MCP server for cPanel and WHM: AI agents manage accounts, DNS, SSL, email, databases, files, WordPress, malware scans and migrations. Read-only unless you opt in.",
   "type": "module",
   "bin": {
     "cpanel-whm-mcp": "dist/index.js"
@@ -13,7 +13,7 @@
   ],
   "scripts": {
     "build": "tsc",
-    "test": "vitest run",
+    "test": "vitest run --no-cache",
     "prepublishOnly": "npm run build && npm test"
   },
   "engines": {

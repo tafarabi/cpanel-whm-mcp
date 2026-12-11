@@ -10,7 +10,7 @@ import { migrationTools } from "./migration-tools.js";
 
 export const allTools = [...tools, ...writeTools, ...fileTools, ...malwareTools, ...wpTools, ...migrationTools];
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 export function buildServer(cfg: Config, client = new Client(cfg)) {
   const server = new McpServer(
