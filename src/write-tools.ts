@@ -36,12 +36,12 @@ async function prefixed(c: Client, user: string, name: string) {
 // Only a second call with that code, for the same target, within 10 minutes, does the deletion.
 const pending = new Map<string, { key: string; expires: number }>();
 
-function issueCode(key: string) {
+export function issueCode(key: string) {
   const code = randomBytes(3).toString("hex");
   pending.set(code, { key, expires: Date.now() + 600_000 });
   return code;
 }
-function takeCode(code: string, key: string) {
+export function takeCode(code: string, key: string) {
   const p = pending.get(code);
   pending.delete(code);
   if (!p || p.key !== key || p.expires < Date.now()) {

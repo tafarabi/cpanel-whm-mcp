@@ -6,8 +6,9 @@ import { writeTools } from "./write-tools.js";
 import { fileTools } from "./file-tools.js";
 import { malwareTools } from "./malware-tools.js";
 import { wpTools } from "./wp-tools.js";
+import { migrationTools } from "./migration-tools.js";
 
-export const allTools = [...tools, ...writeTools, ...fileTools, ...malwareTools, ...wpTools];
+export const allTools = [...tools, ...writeTools, ...fileTools, ...malwareTools, ...wpTools, ...migrationTools];
 
 export const VERSION = "0.2.0";
 

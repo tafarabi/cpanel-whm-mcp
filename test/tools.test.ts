@@ -59,6 +59,16 @@ const FIXTURES: Record<string, unknown> = {
   "uapi:Fileman::get_file_information": uapiOk({ type: "file", size: "12", path: "/home/alpha/public_html/.htaccess" }),
   "uapi:Fileman::get_file_content": uapiOk({ content: "old content\n" }),
   "uapi:Fileman::save_file_content": uapiOk({}),
+  "whm:create_remote_root_transfer_session": whmOk("create_remote_root_transfer_session", { transfer_session_id: "src20261211abc" }),
+  "whm:retrieve_transfer_session_remote_analysis": whmOk("x", {
+    items: { accounts: [
+      { user: "shop", domain: "shop.example", bytesused: 524288000, owner: "root" },
+      { user: "alpha", domain: "alpha-old.example", bytesused: 1048576, owner: "root" },
+    ] },
+    local: { users: { alpha: 1 }, domains: { "alpha.example": 1 } },
+  }),
+  "whm:enqueue_transfer_item": whmOk("enqueue_transfer_item", {}),
+  "whm:start_transfer_session": whmOk("start_transfer_session", { pid: 4242 }),
   "uapi:Mysql::list_users": uapiOk([{ user: "alpha_wp", databases: ["alpha_wp"] }, { user: "alpha_old", databases: [] }]),
 };
 
@@ -350,5 +360,31 @@ describe("wordpress tools", () => {
 
   it("wp_update needs a plugin name for target plugin", async () => {
     await expect(tool("wp_update").run(mockClient({}, [], () => ""), { user: "alpha", path: "public_html", target: "plugin" })).rejects.toThrow(/Give 'plugin'/);
+  });
+});
+
+describe("migrations", () => {
+  it("previews with sizes and conflicts, then queues and starts only with the code", async () => {
+    const calls: string[] = [];
+    const c = mockClient({}, calls);
+    const t = tool("migrate_accounts");
+    const p: any = await t.run(c, { accounts: ["shop", "alpha"], host: "old.example", ssh_port: 22, ssh_user: "root", sshkey_name: "oldkey" });
+    expect(p).toMatchObject({ dry_run: true, transfer_session_id: "src20261211abc" });
+    expect(p.accounts).toEqual([
+      { user: "shop", domain: "shop.example", size_mb: 500, owner: "root", conflict: null },
+      { user: "alpha", domain: "alpha-old.example", size_mb: 1, owner: "root", conflict: "username exists here" },
+    ]);
+    expect(calls.some((x) => x.includes("enqueue_transfer_item"))).toBe(false);
+    await expect(t.run(c, { accounts: ["shop"], transfer_session_id: "src20261211abc", confirm_code: p.confirm_code, ssh_port: 22, ssh_user: "root" })).rejects.toThrow(/confirm_code/);
+    const p2: any = await t.run(c, { accounts: ["shop", "alpha"], host: "old.example", ssh_port: 22, ssh_user: "root", sshkey_name: "oldkey" });
+    const r: any = await t.run(c, { accounts: ["alpha", "shop"], transfer_session_id: "src20261211abc", confirm_code: p2.confirm_code, ssh_port: 22, ssh_user: "root" });
+    expect(r).toMatchObject({ started: true, pid: 4242 });
+    expect(calls.filter((x) => x.includes("enqueue_transfer_item"))).toHaveLength(2);
+  });
+
+  it("refuses accounts outside the allow-list before connecting", async () => {
+    const calls: string[] = [];
+    await expect(tool("migrate_accounts").run(mockClient({ accounts: ["shop"] }, calls), { accounts: ["evil"], host: "old.example", ssh_port: 22, ssh_user: "root", password: "x" })).rejects.toThrow(/allow-list/);
+    expect(calls).toHaveLength(0);
   });
 });
