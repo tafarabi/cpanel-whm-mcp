@@ -22,6 +22,21 @@ export const optUser = username.optional().describe("cPanel account username. Op
 const mb = (s: unknown) => (typeof s === "string" ? parseFloat(s) || 0 : Number(s) || 0);
 export const b64 = (s: string) => Buffer.from(s, "base64").toString("utf8");
 const daysLeft = (unix: number) => Math.floor((unix * 1000 - Date.now()) / 86_400_000);
+const gb = (kb: number) => +(kb / 1048576).toFixed(1);
+
+// Public resolvers first so answers do not depend on this machine's DNS or hosts file; system resolver as fallback.
+const resolver = new dns.Resolver({ timeout: 4000, tries: 1 });
+resolver.setServers(["1.1.1.1", "8.8.8.8", ...dns.getServers()]);
+
+// shortcut: Cloudflare's published IPv4 ranges (https://www.cloudflare.com/ips-v4), stable for years; update if they change.
+const CLOUDFLARE = ["173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22"];
+const ip2n = (ip: string) => ip.split(".").reduce((n, o) => n * 256 + +o, 0);
+export const isCloudflare = (ip: string) =>
+  CLOUDFLARE.some((cidr) => {
+    const [base, bits] = cidr.split("/");
+    const size = 2 ** (32 - +bits);
+    return Math.floor(ip2n(ip) / size) === Math.floor(ip2n(base) / size);
+  });
 
 /** Picks the account to act on: explicit user, owner of a domain, or the cPanel token's own user. */
 export async function resolveUser(c: Client, args: { user?: string; domain?: string }): Promise<string> {
@@ -39,14 +54,29 @@ export const tools: ToolDef[] = [
   {
     name: "server_status",
     title: "Server status",
-    description: "cPanel version, load average and services that are installed but not running. WHM token only.",
+    description: "cPanel version, load average, disk space per partition, services that are enabled but not running, and memory (memory needs SSH). WHM token only.",
     level: "read",
     auth: ["whm"],
     input: {},
     async run(c) {
-      // Some cPanel builds leak service-check text into servicestatus's HTTP headers, which no strict client can parse.
-      const [ver, load, svc] = await Promise.all([c.whm("version"), c.whm("systemloadavg"), c.whm("servicestatus").catch((e) => e as Error)]);
+      const [ver, load, svc, disk, mem] = await Promise.all([
+        c.whm("version"),
+        c.whm("systemloadavg"),
+        c.whm("servicestatus").catch((e) => e as Error),
+        c.whm("getdiskusage").catch((e) => e as Error),
+        c.hasSsh ? c.ssh(["cat", "/proc/meminfo"]).catch((e) => e as Error) : Promise.resolve(null),
+      ]);
       const out: Record<string, unknown> = { cpanel_version: ver.version, load: { one: +load.one, five: +load.five, fifteen: +load.fifteen } };
+      if (!(disk instanceof Error)) {
+        const seen = new Set<string>();
+        out.disk = (disk.partition ?? [])
+          .filter((p: any) => p.total > 1048576 && !seen.has(p.device) && seen.add(p.device)) // skip tiny and bind-mounted duplicates
+          .map((p: any) => ({ mount: p.mount, total_gb: gb(p.total), used_gb: gb(p.used), free_gb: gb(p.available), used_percent: p.percentage, inodes_used_percent: p.inodes_ipercentage }));
+      }
+      if (typeof mem === "string") {
+        const kb = (k: string) => +(mem.match(new RegExp(`^${k}:\\s+(\\d+)`, "m"))?.[1] ?? 0);
+        out.memory = { total_gb: gb(kb("MemTotal")), available_gb: gb(kb("MemAvailable")), used_percent: Math.round(100 - (100 * kb("MemAvailable")) / kb("MemTotal")), swap_used_gb: gb(kb("SwapTotal") - kb("SwapFree")) };
+      } else out.memory = mem instanceof Error ? `unavailable: ${mem.message}` : "needs SSH (set CPANEL_SSH_KEY); WHM API does not report memory";
       if (svc instanceof Error) {
         out.services = `unavailable: ${svc.message}. Known cPanel issue with servicestatus over HTTP; check WHM, Service Status.`;
       } else {
@@ -188,21 +218,26 @@ export const tools: ToolDef[] = [
       const info = await c.uapi(user, "DomainInfo", "single_domain_data", { domain: a.domain });
       const settle = async <T>(p: Promise<T>) => p.catch((e: any) => ({ error: e.code ?? String(e) }));
       const [a4, ns, www] = await Promise.all([
-        settle(dns.resolve4(a.domain)),
-        settle(dns.resolveNs(a.domain)),
-        settle(dns.resolve4(`www.${a.domain}`)),
+        settle(resolver.resolve4(a.domain)),
+        settle(resolver.resolveNs(a.domain)),
+        settle(resolver.resolve4(`www.${a.domain}`)),
       ]);
       const ips = Array.isArray(a4) ? a4 : [];
-      return {
+      const proxied = ips.length > 0 && ips.every(isCloudflare);
+      const out: Record<string, unknown> = {
         domain: a.domain,
         user,
         server_ip: info.ip,
         public_a: a4,
         public_www_a: www,
         nameservers: ns,
-        points_here: ips.includes(info.ip),
-        note: "Public DNS seen from the machine running this tool. Behind a proxy such as Cloudflare the A record will not match.",
+        points_here: proxied ? null : ips.includes(info.ip),
       };
+      if (proxied) {
+        out.proxied_by = "Cloudflare";
+        out.note = "The domain resolves to Cloudflare, which hides the origin server. Check the origin IP in the Cloudflare dashboard (DNS tab) against server_ip.";
+      } else if (!ips.length) out.note = "The domain has no public A record (not registered, expired, or DNS not set up).";
+      return out;
     },
   },
   {

@@ -11,6 +11,8 @@ export interface Config {
   /** Empty means every account the token can see. */
   accounts: string[];
   insecureTls: boolean;
+  /** Optional root SSH for things the API can not do (memory, shell type, wp-cli, malware scanner). */
+  ssh?: { host: string; port: number; user: string; key: string };
 }
 
 const MODES: Mode[] = ["read", "write", "destructive"];
@@ -48,6 +50,14 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     mode,
     accounts,
     insecureTls: ["1", "true", "yes"].includes((env.CPANEL_INSECURE_TLS ?? "").toLowerCase()),
+    ssh: env.CPANEL_SSH_KEY?.trim()
+      ? {
+          host: (env.CPANEL_SSH_HOST ?? hostname).trim(),
+          port: Number(env.CPANEL_SSH_PORT ?? 22),
+          user: (env.CPANEL_SSH_USER ?? "root").trim(),
+          key: env.CPANEL_SSH_KEY.trim(),
+        }
+      : undefined,
   };
 }
 

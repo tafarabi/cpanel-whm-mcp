@@ -197,14 +197,23 @@ export const writeTools: ToolDef[] = [
   },
   {
     name: "set_shell",
-    title: "Enable or disable SSH shell",
-    description: "Turn SSH shell access on or off for an account. Which shell 'on' means (jailed or normal) follows the server's settings.",
+    title: "Set SSH shell",
+    description:
+      "Turn SSH shell access off, or on as 'jailed' (restricted, safer) or 'normal' (full bash). Choosing jailed or normal explicitly needs SSH; 'on' without SSH gives the server's default type.",
     level: "write",
     auth: ["whm"],
-    input: { user: optUser, domain: domain.optional(), enabled: z.boolean() },
+    input: {
+      user: optUser,
+      domain: domain.optional(),
+      shell: z.enum(["off", "on", "jailed", "normal"]).describe("on: server default type; jailed and normal need SSH"),
+    },
     async run(c, a) {
       const user = await target(c, a);
-      await c.whm("modifyacct", { user, HASSHELL: a.enabled ? 1 : 0 });
+      await c.whm("modifyacct", { user, HASSHELL: a.shell === "off" ? 0 : 1 }, SLOW);
+      if (a.shell === "jailed" || a.shell === "normal") {
+        const path = a.shell === "normal" ? "/bin/bash" : "/usr/local/cpanel/bin/jailshell";
+        await c.ssh(["usermod", "-s", path, user]);
+      }
       const s = (await c.whm("accountsummary", { user })).acct?.[0];
       return { user, shell: s?.shell };
     },
@@ -419,6 +428,33 @@ export const writeTools: ToolDef[] = [
     },
   },
   {
+    name: "remove_domain",
+    title: "Remove domain from account",
+    description:
+      "Remove an addon, parked (alias) or subdomain from its account, with its DNS zone. Files stay in place. The account's main domain can not be removed (terminate the account instead). First call is a dry-run.",
+    level: "destructive",
+    auth: ["whm"],
+    input: { domain, confirm_code: confirm },
+    async run(c, a) {
+      const owner = (await c.whm("getdomainowner", { domain: a.domain }))?.user;
+      if (!owner) throw new Error(`No account owns ${a.domain}. If only a DNS zone is left, use delete_dns_zone.`);
+      c.assertAccount(owner);
+      const info = await c.uapi(owner, "DomainInfo", "single_domain_data", { domain: a.domain }).catch(() => null);
+      const doms = await c.uapi(owner, "DomainInfo", "list_domains");
+      if (doms.main_domain === a.domain) throw new Error(`${a.domain} is the main domain of '${owner}'. Change the main domain or terminate the account instead.`);
+      const kind = doms.addon_domains?.includes(a.domain) ? "addon" : doms.parked_domains?.includes(a.domain) ? "parked (alias)" : doms.sub_domains?.includes(a.domain) ? "subdomain" : "unknown";
+      return guarded(
+        `remove_domain:${a.domain}`,
+        a.confirm_code,
+        async () => ({ domain: a.domain, user: owner, type: kind, document_root: info?.documentroot, note: "Files in the document root are kept. The domain's DNS zone and web server entry are removed." }),
+        async () => {
+          await c.whm("delete_domain", { domain: a.domain }, SLOW);
+          return { domain: a.domain, user: owner };
+        },
+      );
+    },
+  },
+  {
     name: "delete_dns_zone",
     title: "Delete DNS zone",
     description:
@@ -428,7 +464,7 @@ export const writeTools: ToolDef[] = [
     input: { domain, confirm_code: confirm },
     async run(c, a) {
       const owner = (await c.whm("getdomainowner", { domain: a.domain }))?.user || null;
-      if (owner) throw new Error(`Account '${owner}' still uses ${a.domain}; cPanel will not delete its zone. Remove the domain from the account, or terminate the account.`);
+      if (owner) throw new Error(`Account '${owner}' still uses ${a.domain}; cPanel will not delete its zone. Use remove_domain first (or terminate the account if it is the main domain).`);
       if (c.cfg.accounts.length) throw new Error("This zone has no owning account, so the allow-list can not cover it. Unset CPANEL_ACCOUNTS to delete it.");
       return guarded(
         `delete_dns_zone:${a.domain}`,

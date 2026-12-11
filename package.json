@@ -13,7 +13,7 @@
   ],
   "scripts": {
     "build": "tsc",
-    "test": "vitest run --pool=threads",
+    "test": "vitest run",
     "prepublishOnly": "npm run build && npm test"
   },
   "engines": {

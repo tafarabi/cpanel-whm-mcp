@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Client } from "../src/client.js";
 import { loadConfig, modeAllows, type Config } from "../src/config.js";
 import { allTools, buildServer } from "../src/server.js";
-import { tools } from "../src/tools.js";
+import { isCloudflare, tools } from "../src/tools.js";
 
 // Recorded shapes from a real cPanel 11.134 server, names and IPs scrubbed.
 const whmOk = (command: string, data: unknown) => ({ metadata: { result: 1, reason: "OK", command, version: 1 }, data });
@@ -45,10 +45,20 @@ const FIXTURES: Record<string, unknown> = {
   "uapi:Mysql::delete_database": uapiOk(null),
   "whm:killdns": whmOk("killdns", {}),
   "whm:dumpzone": whmOk("dumpzone", { zone: [{ record: [{ type: "A", name: "old.example.", address: "192.0.2.9" }] }] }),
+  "whm:getdiskusage": whmOk("getdiskusage", {
+    partition: [
+      { device: "/dev/sda1", mount: "/", total: 2097152000, used: 1048576000, available: 1048576000, percentage: 50, inodes_ipercentage: 10 },
+      { device: "/dev/sda1", mount: "/usr/local/cpanel/cpanel.lisc", total: 2097152000, used: 1048576000, available: 1048576000, percentage: 50 },
+    ],
+  }),
+  "whm:modifyacct": whmOk("modifyacct", {}),
+  "whm:accountsummary": whmOk("accountsummary", { acct: [{ user: "alpha", shell: "/bin/bash" }] }),
+  "uapi:DomainInfo::list_domains": uapiOk({ main_domain: "alpha.example", addon_domains: ["shop.example"], parked_domains: [], sub_domains: [] }),
+  "uapi:DomainInfo::single_domain_data": uapiOk({ documentroot: "/home/alpha/shop" }),
   "uapi:Mysql::list_users": uapiOk([{ user: "alpha_wp", databases: ["alpha_wp"] }, { user: "alpha_old", databases: [] }]),
 };
 
-function mockClient(over: Partial<Config> = {}, calls: string[] = []) {
+function mockClient(over: Partial<Config> = {}, calls: string[] = [], ssh?: (cmd: string) => string) {
   const cfg: Config = { host: "h.example", port: 2087, user: "root", token: "T", auth: "whm", mode: "read", accounts: [], insecureTls: false, ...over };
   const fetchImpl = (async (url: string, init: any) => {
     const u = new URL(url);
@@ -60,7 +70,7 @@ function mockClient(over: Partial<Config> = {}, calls: string[] = []) {
     if (!body) throw new Error(`no fixture for ${key}`);
     return new Response(JSON.stringify(body));
   }) as typeof fetch;
-  return new Client(cfg, fetchImpl);
+  return new Client(cfg, fetchImpl, ssh ? async (cmd) => { calls.push(`SSH ${cmd}`); return ssh(cmd); } : undefined);
 }
 
 const tool = (name: string) => allTools.find((t) => t.name === name)!;
@@ -228,5 +238,35 @@ describe("write and destructive tools", () => {
     } finally {
       FIXTURES["whm:servicestatus"] = saved;
     }
+  });
+});
+
+describe("limits fixed in 0.3", () => {
+  it("detects Cloudflare addresses", () => {
+    expect(isCloudflare("104.21.5.9")).toBe(true);
+    expect(isCloudflare("172.67.1.1")).toBe(true);
+    expect(isCloudflare("192.0.2.10")).toBe(false);
+  });
+
+  it("server_status adds disk (deduplicated) and memory over SSH", async () => {
+    const meminfo = "MemTotal:       131072000 kB\nMemFree: 1 kB\nMemAvailable:    65536000 kB\nSwapTotal: 2097152 kB\nSwapFree: 1048576 kB\n";
+    const r: any = await tool("server_status").run(mockClient({}, [], () => meminfo), {});
+    expect(r.disk).toEqual([{ mount: "/", total_gb: 2000, used_gb: 1000, free_gb: 1000, used_percent: 50, inodes_used_percent: 10 }]);
+    expect(r.memory).toEqual({ total_gb: 125, available_gb: 62.5, used_percent: 50, swap_used_gb: 1 });
+    const noSsh: any = await tool("server_status").run(mockClient(), {});
+    expect(noSsh.memory).toMatch(/needs SSH/);
+  });
+
+  it("set_shell normal uses SSH with a quoted, validated username", async () => {
+    const calls: string[] = [];
+    await tool("set_shell").run(mockClient({}, calls, () => ""), { user: "alpha", shell: "normal" });
+    expect(calls).toContain("SSH 'usermod' '-s' '/bin/bash' 'alpha'");
+    await expect(tool("set_shell").run(mockClient(), { user: "alpha", shell: "jailed" })).rejects.toThrow(/CPANEL_SSH_KEY/);
+  });
+
+  it("remove_domain refuses the main domain and previews an addon", async () => {
+    await expect(tool("remove_domain").run(mockClient(), { domain: "alpha.example" })).rejects.toThrow(/main domain/);
+    const r: any = await tool("remove_domain").run(mockClient(), { domain: "shop.example" });
+    expect(r.would_delete).toMatchObject({ domain: "shop.example", user: "alpha", type: "addon", document_root: "/home/alpha/shop" });
   });
 });
