@@ -3,8 +3,9 @@ import { Client } from "./client.js";
 import { modeAllows, type Config } from "./config.js";
 import { tools } from "./tools.js";
 import { writeTools } from "./write-tools.js";
+import { fileTools } from "./file-tools.js";
 
-export const allTools = [...tools, ...writeTools];
+export const allTools = [...tools, ...writeTools, ...fileTools];
 
 export const VERSION = "0.2.0";
 

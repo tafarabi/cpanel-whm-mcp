@@ -49,7 +49,7 @@ function takeCode(code: string, key: string) {
   }
 }
 
-async function guarded(key: string, code: string | undefined, preview: () => Promise<object>, act: () => Promise<object>) {
+export async function guarded(key: string, code: string | undefined, preview: () => Promise<object>, act: () => Promise<object>) {
   if (!code) {
     return {
       dry_run: true,
@@ -62,7 +62,7 @@ async function guarded(key: string, code: string | undefined, preview: () => Pro
   return { deleted: true, ...(await act()) };
 }
 
-const confirm = z.string().regex(/^[0-9a-f]{6}$/).optional().describe("Leave empty first: you get a dry-run preview and a code. Pass the code to really delete.");
+export const confirm = z.string().regex(/^[0-9a-f]{6}$/).optional().describe("Leave empty first: you get a dry-run preview and a code. Pass the code to really delete.");
 
 // ---------- DNS helpers ----------
 const RTYPES = ["A", "AAAA", "CNAME", "MX", "TXT", "SRV", "CAA", "NS"] as const;

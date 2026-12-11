@@ -3,6 +3,7 @@ import { Client } from "../src/client.js";
 import { loadConfig, modeAllows, type Config } from "../src/config.js";
 import { allTools, buildServer } from "../src/server.js";
 import { isCloudflare, tools } from "../src/tools.js";
+import { relPath } from "../src/file-tools.js";
 
 // Recorded shapes from a real cPanel 11.134 server, names and IPs scrubbed.
 const whmOk = (command: string, data: unknown) => ({ metadata: { result: 1, reason: "OK", command, version: 1 }, data });
@@ -55,6 +56,9 @@ const FIXTURES: Record<string, unknown> = {
   "whm:accountsummary": whmOk("accountsummary", { acct: [{ user: "alpha", shell: "/bin/bash" }] }),
   "uapi:DomainInfo::list_domains": uapiOk({ main_domain: "alpha.example", addon_domains: ["shop.example"], parked_domains: [], sub_domains: [] }),
   "uapi:DomainInfo::single_domain_data": uapiOk({ documentroot: "/home/alpha/shop" }),
+  "uapi:Fileman::get_file_information": uapiOk({ type: "file", size: "12", path: "/home/alpha/public_html/.htaccess" }),
+  "uapi:Fileman::get_file_content": uapiOk({ content: "old content\n" }),
+  "uapi:Fileman::save_file_content": uapiOk({}),
   "uapi:Mysql::list_users": uapiOk([{ user: "alpha_wp", databases: ["alpha_wp"] }, { user: "alpha_old", databases: [] }]),
 };
 
@@ -268,5 +272,37 @@ describe("limits fixed in 0.3", () => {
     await expect(tool("remove_domain").run(mockClient(), { domain: "alpha.example" })).rejects.toThrow(/main domain/);
     const r: any = await tool("remove_domain").run(mockClient(), { domain: "shop.example" });
     expect(r.would_delete).toMatchObject({ domain: "shop.example", user: "alpha", type: "addon", document_root: "/home/alpha/shop" });
+  });
+});
+
+describe("file tools", () => {
+  it("relPath accepts home-relative paths only", () => {
+    expect(relPath.parse("./public_html/x.php/")).toBe("public_html/x.php");
+    for (const bad of ["/etc/passwd", "../other/x", "public_html/../../x", "a\u0000b"]) expect(relPath.safeParse(bad).success).toBe(false);
+  });
+
+  it("write_file keeps the old version as a .bak before replacing", async () => {
+    const calls: string[] = [];
+    const r: any = await tool("write_file").run(mockClient({}, calls), { user: "alpha", path: "public_html/.htaccess", content: "new\n" });
+    const saves = calls.filter((x) => x.includes("save_file_content")).map((x) => new URLSearchParams(x.split("?")[1]));
+    expect(saves).toHaveLength(2);
+    expect(saves[0].get("file")).toMatch(/^\.htaccess\.bak-\d{8}-\d{6}$/);
+    expect(saves[0].get("content")).toBe("old content\n");
+    expect(saves[1].get("file")).toBe(".htaccess");
+    expect(r).toMatchObject({ created: false, backup: expect.stringMatching(/^public_html\/\.htaccess\.bak-/) });
+  });
+
+  it("delete_file needs SSH, refuses system folders, and passes the path as an argument", async () => {
+    await expect(tool("delete_file").run(mockClient(), { user: "alpha", path: "public_html/x" })).rejects.toThrow(/needs SSH/);
+    await expect(tool("delete_file").run(mockClient({}, [], () => ""), { user: "alpha", path: "public_html" })).rejects.toThrow(/system folder/);
+    const calls: string[] = [];
+    const c = mockClient({}, calls, () => ".trash-mcp/x.20261211-000000\n");
+    const t = tool("delete_file");
+    const p: any = await t.run(c, { user: "alpha", path: "public_html/a'b.txt" });
+    const r: any = await t.run(c, { user: "alpha", path: "public_html/a'b.txt", confirm_code: p.confirm_code });
+    expect(r.moved_to).toBe(".trash-mcp/x.20261211-000000");
+    const ssh = calls.find((x) => x.startsWith("SSH"))!;
+    expect(ssh.startsWith("SSH 'su' '-s' '/bin/bash' 'alpha' '-c' ")).toBe(true);
+    expect(ssh).not.toContain("a'b.txt"); // the quote inside the name is escaped, never raw
   });
 });
