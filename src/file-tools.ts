@@ -92,6 +92,7 @@ export const fileTools: ToolDef[] = [
       "Move one file or folder of an account into ~/.trash-mcp (with a date suffix), where it can be moved back. First call is a dry-run. Needs SSH.",
     level: "destructive",
     auth: ["whm"],
+    ssh: true,
     input: { path: relPath, user: optUser, domain: domain.optional(), confirm_code: confirm },
     async run(c, a) {
       const user = await resolveUser(c, a);

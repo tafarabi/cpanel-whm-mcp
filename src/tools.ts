@@ -11,6 +11,8 @@ export interface ToolDef {
   level: Mode;
   /** Which token kinds can use this tool. */
   auth: Array<"whm" | "cpanel">;
+  /** Only offered when SSH is configured. */
+  ssh?: boolean;
   input: z.ZodRawShape;
   run: (c: Client, args: any) => Promise<unknown>;
 }

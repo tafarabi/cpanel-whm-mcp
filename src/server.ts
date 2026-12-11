@@ -4,8 +4,9 @@ import { modeAllows, type Config } from "./config.js";
 import { tools } from "./tools.js";
 import { writeTools } from "./write-tools.js";
 import { fileTools } from "./file-tools.js";
+import { malwareTools } from "./malware-tools.js";
 
-export const allTools = [...tools, ...writeTools, ...fileTools];
+export const allTools = [...tools, ...writeTools, ...fileTools, ...malwareTools];
 
 export const VERSION = "0.2.0";
 
@@ -21,7 +22,7 @@ export function buildServer(cfg: Config, client = new Client(cfg)) {
     },
   );
 
-  const active = allTools.filter((t) => modeAllows(cfg.mode, t.level) && t.auth.includes(cfg.auth));
+  const active = allTools.filter((t) => modeAllows(cfg.mode, t.level) && t.auth.includes(cfg.auth) && (!t.ssh || !!cfg.ssh));
   for (const t of active) {
     server.registerTool(
       t.name,

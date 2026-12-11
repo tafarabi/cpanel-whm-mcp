@@ -108,7 +108,9 @@ describe("server registration", () => {
     expect(toolNames).toContain("dns_zone");
   });
   it("read mode registers no write tools", () => {
-    const names = (mode: any, auth: any = "whm") => buildServer({ ...mockClient().cfg, mode, auth }).toolNames;
+    const ssh = { host: "h", port: 22, user: "root", key: "k" };
+    const names = (mode: any, auth: any = "whm", withSsh = true) => buildServer({ ...mockClient().cfg, mode, auth, ssh: withSsh ? ssh : undefined }).toolNames;
+    expect(names("destructive", "whm", false).some((n) => tool(n).ssh)).toBe(false);
     expect(names("read").every((n) => tool(n).level === "read")).toBe(true);
     expect(names("write").some((n) => tool(n).level === "destructive")).toBe(false);
     expect(names("destructive")).toHaveLength(allTools.length);
@@ -304,5 +306,26 @@ describe("file tools", () => {
     const ssh = calls.find((x) => x.startsWith("SSH"))!;
     expect(ssh.startsWith("SSH 'su' '-s' '/bin/bash' 'alpha' '-c' ")).toBe(true);
     expect(ssh).not.toContain("a'b.txt"); // the quote inside the name is escaped, never raw
+  });
+});
+
+describe("malware tools", () => {
+  const users = JSON.stringify({ max_count: 3, items: [
+    { user: "alpha", infected: 2, infected_db: 0, scan_date: 1797000000, scan_status: "done" },
+    { user: "bravo", infected: 9, infected_db: 1, scan_date: 1797000000, scan_status: "done" },
+    { user: "charlie", infected: 0, infected_db: 0, scan_date: 1797000000, scan_status: "done" },
+  ] });
+
+  it("overview sorts infected accounts and respects the allow-list", async () => {
+    const r: any = await tool("malware_overview").run(mockClient({}, [], () => users), { limit: 30 });
+    expect(r.accounts.map((a: any) => a.user)).toEqual(["bravo", "alpha"]);
+    const limited: any = await tool("malware_overview").run(mockClient({ accounts: ["alpha"] }, [], () => users), { limit: 30 });
+    expect(limited).toMatchObject({ accounts_checked: 1, accounts_infected: 1 });
+  });
+
+  it("scan passes the username as an argument, not inside the script", async () => {
+    const calls: string[] = [];
+    await tool("malware_scan").run(mockClient({}, calls, () => "{}"), { user: "alpha" });
+    expect(calls.at(-1)).toMatch(/^SSH 'bash' '-c' '.*' '_' 'alpha'$/);
   });
 });
