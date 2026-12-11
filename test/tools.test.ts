@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Client } from "../src/client.js";
+import { Client, q } from "../src/client.js";
 import { loadConfig, modeAllows, type Config } from "../src/config.js";
 import { allTools, buildServer } from "../src/server.js";
 import { isCloudflare, tools } from "../src/tools.js";
@@ -327,5 +327,28 @@ describe("malware tools", () => {
     const calls: string[] = [];
     await tool("malware_scan").run(mockClient({}, calls, () => "{}"), { user: "alpha" });
     expect(calls.at(-1)).toMatch(/^SSH 'bash' '-c' '.*' '_' 'alpha'$/);
+  });
+});
+
+describe("wordpress tools", () => {
+  it("wp_status parses wp-cli sections, including JSON without a trailing newline", async () => {
+    const out = "\n@@core\n7.2\n\n@@update\nSuccess: WordPress is at the latest version.\n\n@@plugins\n[{\"name\":\"akismet\",\"status\":\"active\",\"version\":\"5.7\",\"update_version\":\"5.8\"}]\n@@themes\n[]\n@@url\nhttps://alpha.example\n\n@@debug\n1\n\n@@maintenance\noff\n\n@@admins\n[{\"user_login\":\"admin\"}]";
+    const r: any = await tool("wp_status").run(mockClient({}, [], () => out), { user: "alpha", path: "public_html" });
+    expect(r).toMatchObject({ version: "7.2", core_update: null, url: "https://alpha.example", debug: true, maintenance: false });
+    expect(r.plugins[0]).toMatchObject({ name: "akismet", update_version: "5.8" });
+    expect(r.admins).toEqual([{ user_login: "admin" }]);
+  });
+
+  it("wp_reset_admin_password sends login and password as arguments", async () => {
+    const calls: string[] = [];
+    const r: any = await tool("wp_reset_admin_password").run(mockClient({}, calls, () => "Success: Updated user 1."), { user: "alpha", path: "public_html", login: "admin", password: "Secret-123-xyz" });
+    expect(r.password).toBe("Secret-123-xyz");
+    // Arguments are quoted for su, then the whole su command is quoted again for SSH.
+    const tail = ["_", "public_html", "admin", "Secret-123-xyz"].map(q).join(" ");
+    expect(calls.at(-1)!.endsWith(q(tail).slice(1))).toBe(true);
+  });
+
+  it("wp_update needs a plugin name for target plugin", async () => {
+    await expect(tool("wp_update").run(mockClient({}, [], () => ""), { user: "alpha", path: "public_html", target: "plugin" })).rejects.toThrow(/Give 'plugin'/);
   });
 });
