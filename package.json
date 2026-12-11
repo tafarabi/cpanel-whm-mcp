@@ -1,0 +1,50 @@
+{
+  "name": "cpanel-whm-mcp",
+  "version": "0.1.0",
+  "description": "Safe-by-default MCP server for cPanel and WHM: lets AI agents check accounts, domains, DNS, SSL, email, databases and backups. Read-only unless you opt in.",
+  "type": "module",
+  "bin": {
+    "cpanel-whm-mcp": "dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "cpanel",
+    "whm",
+    "hosting",
+    "reseller",
+    "dns",
+    "ssl",
+    "claude",
+    "ai-agent"
+  ],
+  "author": "Fara IT Fusion Ltd. (https://faraitltd.com)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tafarabi/cpanel-whm-mcp.git"
+  },
+  "homepage": "https://github.com/tafarabi/cpanel-whm-mcp#readme",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
