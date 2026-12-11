@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Client } from "../src/client.js";
 import { loadConfig, modeAllows, type Config } from "../src/config.js";
-import { buildServer } from "../src/server.js";
+import { allTools, buildServer } from "../src/server.js";
 import { tools } from "../src/tools.js";
 
 // Recorded shapes from a real cPanel 11.134 server, names and IPs scrubbed.
@@ -41,6 +41,10 @@ const FIXTURES: Record<string, unknown> = {
   ]),
   "uapi:SSL::get_autossl_problems": uapiOk([{ domain: "mail.alpha.example", problem: "unmanaged", time: "2026-12-11T13:02:42Z" }]),
   "uapi:Mysql::list_databases": uapiOk([{ database: "alpha_wp", disk_usage: 19234816, users: ["alpha_wp"] }]),
+  "uapi:DNS::mass_edit_zone": uapiOk({ new_serial: "2026121102" }),
+  "uapi:Mysql::delete_database": uapiOk(null),
+  "whm:killdns": whmOk("killdns", {}),
+  "whm:dumpzone": whmOk("dumpzone", { zone: [{ record: [{ type: "A", name: "old.example.", address: "192.0.2.9" }] }] }),
   "uapi:Mysql::list_users": uapiOk([{ user: "alpha_wp", databases: ["alpha_wp"] }, { user: "alpha_old", databases: [] }]),
 };
 
@@ -48,9 +52,10 @@ function mockClient(over: Partial<Config> = {}, calls: string[] = []) {
   const cfg: Config = { host: "h.example", port: 2087, user: "root", token: "T", auth: "whm", mode: "read", accounts: [], insecureTls: false, ...over };
   const fetchImpl = (async (url: string, init: any) => {
     const u = new URL(url);
-    calls.push(`${init.headers.Authorization} ${u.pathname}?${u.searchParams}`);
+    const q = new URLSearchParams(init.body);
+    calls.push(`${init.method} ${init.headers.Authorization} ${u.pathname}?${q}`);
     const fn = u.pathname.split("/").pop()!;
-    const key = fn === "uapi_cpanel" ? `uapi:${u.searchParams.get("cpanel.module")}::${u.searchParams.get("cpanel.function")}` : `whm:${fn}`;
+    const key = fn === "uapi_cpanel" ? `uapi:${q.get("cpanel.module")}::${q.get("cpanel.function")}` : `whm:${fn}`;
     const body = FIXTURES[key];
     if (!body) throw new Error(`no fixture for ${key}`);
     return new Response(JSON.stringify(body));
@@ -58,7 +63,7 @@ function mockClient(over: Partial<Config> = {}, calls: string[] = []) {
   return new Client(cfg, fetchImpl);
 }
 
-const tool = (name: string) => tools.find((t) => t.name === name)!;
+const tool = (name: string) => allTools.find((t) => t.name === name)!;
 
 describe("loadConfig", () => {
   it("defaults to read mode and whm port 2087", () => {
@@ -89,7 +94,11 @@ describe("server registration", () => {
     expect(toolNames).toContain("dns_zone");
   });
   it("read mode registers no write tools", () => {
-    expect(tools.filter((t) => t.level !== "read").every((t) => !buildServer(mockClient().cfg).toolNames.includes(t.name))).toBe(true);
+    const names = (mode: any, auth: any = "whm") => buildServer({ ...mockClient().cfg, mode, auth }).toolNames;
+    expect(names("read").every((n) => tool(n).level === "read")).toBe(true);
+    expect(names("write").some((n) => tool(n).level === "destructive")).toBe(false);
+    expect(names("destructive")).toHaveLength(allTools.length);
+    expect(names("destructive", "cpanel").some((n) => tool(n).auth.length === 1 && tool(n).auth[0] === "whm")).toBe(false);
   });
 });
 
@@ -97,7 +106,7 @@ describe("client", () => {
   it("sends whm auth header and api.version", async () => {
     const calls: string[] = [];
     await mockClient({}, calls).whm("version");
-    expect(calls[0]).toBe("whm root:T /json-api/version?api.version=1");
+    expect(calls[0]).toBe("POST whm root:T /json-api/version?api.version=1");
   });
   it("enforces allow-list before any request", async () => {
     const calls: string[] = [];
@@ -149,5 +158,75 @@ describe("tools", () => {
     const r: any = await tool("list_databases").run(mockClient(), { user: "alpha" });
     expect(r.databases[0]).toEqual({ name: "alpha_wp", size_mb: 18.3, users: ["alpha_wp"] });
     expect(r.users_without_database).toEqual(["alpha_old"]);
+  });
+});
+
+describe("write and destructive tools", () => {
+  it("dns_update_records sends serial and numbered add params, refuses SOA and bad IPs", async () => {
+    const calls: string[] = [];
+    const c = mockClient({}, calls);
+    FIXTURES["uapi:DNS::parse_zone"] = uapiOk([
+      { type: "record", line_index: 2, record_type: "SOA", dname_b64: b("alpha.example."), ttl: 86400, data_b64: ["ns1.", "root.", "2026121101", "3600", "1800", "1209600", "86400"].map(b) },
+      { type: "record", line_index: 3, record_type: "A", dname_b64: b("alpha.example."), ttl: 14400, data_b64: [b("192.0.2.10")] },
+    ]);
+    const t = tool("dns_update_records");
+    await t.run(c, { domain: "alpha.example", user: "alpha", add: [{ name: "www", type: "A", value: "192.0.2.5", ttl: 300 }, { name: "@", type: "MX", value: "10 mx.example.com", ttl: 300 }], edit: [], remove: [3] });
+    const q = new URLSearchParams(calls.at(-1)!.split("?")[1]);
+    expect(q.get("serial")).toBe("2026121101");
+    expect(JSON.parse(q.get("add")!)).toEqual({ dname: "www", ttl: 300, record_type: "A", data: ["192.0.2.5"] });
+    expect(JSON.parse(q.get("add-1")!)).toEqual({ dname: "alpha.example.", ttl: 300, record_type: "MX", data: ["10", "mx.example.com"] });
+    expect(q.get("remove")).toBe("3");
+    await expect(t.run(c, { domain: "alpha.example", user: "alpha", add: [], edit: [], remove: [2] })).rejects.toThrow(/SOA/);
+    await expect(t.run(c, { domain: "alpha.example", user: "alpha", add: [{ name: "x", type: "A", value: "nope", ttl: 300 }], edit: [], remove: [] })).rejects.toThrow(/IPv4/);
+  });
+
+  it("delete_database: dry-run first, code is single-use and bound to the target", async () => {
+    const calls: string[] = [];
+    const c = mockClient({}, calls);
+    const t = tool("delete_database");
+    const preview: any = await t.run(c, { user: "alpha", name: "alpha_wp" });
+    expect(preview).toMatchObject({ dry_run: true, would_delete: { database: "alpha_wp", size_mb: 18.3 } });
+    expect(calls.some((x) => x.includes("delete_database"))).toBe(false);
+    await expect(t.run(c, { user: "alpha", name: "alpha_other", confirm_code: preview.confirm_code })).rejects.toThrow(/confirm_code/);
+    // the failed attempt used the code up
+    await expect(t.run(c, { user: "alpha", name: "alpha_wp", confirm_code: preview.confirm_code })).rejects.toThrow(/confirm_code/);
+    const p2: any = await t.run(c, { user: "alpha", name: "alpha_wp" });
+    expect(await t.run(c, { user: "alpha", name: "alpha_wp", confirm_code: p2.confirm_code })).toMatchObject({ deleted: true });
+    expect(calls.filter((x) => x.includes("delete_database"))).toHaveLength(1);
+  });
+
+  it("destructive tools respect the allow-list even for the dry-run", async () => {
+    const calls: string[] = [];
+    await expect(tool("terminate_account").run(mockClient({ accounts: ["charlie"] }, calls), { user: "alpha" })).rejects.toThrow(/allow-list/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("delete_dns_zone refuses zones an account still uses", async () => {
+    await expect(tool("delete_dns_zone").run(mockClient(), { domain: "alpha.example" })).rejects.toThrow(/still uses/);
+  });
+
+  it("delete_dns_zone deletes an orphan zone after confirmation", async () => {
+    const saved = FIXTURES["whm:getdomainowner"];
+    FIXTURES["whm:getdomainowner"] = whmOk("getdomainowner", { user: null });
+    try {
+      const t = tool("delete_dns_zone");
+      const p: any = await t.run(mockClient(), { domain: "old.example" });
+      expect(p.would_delete).toMatchObject({ zone: "old.example", owner: null, record_count: 1 });
+      expect(await t.run(mockClient(), { domain: "old.example", confirm_code: p.confirm_code })).toMatchObject({ deleted: true });
+    } finally {
+      FIXTURES["whm:getdomainowner"] = saved;
+    }
+  });
+
+  it("server_status still answers when servicestatus is unreadable", async () => {
+    const saved = FIXTURES["whm:servicestatus"];
+    delete FIXTURES["whm:servicestatus"];
+    try {
+      const r: any = await tool("server_status").run(mockClient(), {});
+      expect(r.cpanel_version).toBe("11.134.0.86");
+      expect(r.services).toMatch(/unavailable/);
+    } finally {
+      FIXTURES["whm:servicestatus"] = saved;
+    }
   });
 });

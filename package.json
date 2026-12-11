@@ -1,6 +1,6 @@
 {
   "name": "cpanel-whm-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Safe-by-default MCP server for cPanel and WHM: lets AI agents check accounts, domains, DNS, SSL, email, databases and backups. Read-only unless you opt in.",
   "type": "module",
   "bin": {
@@ -45,6 +45,6 @@
   "devDependencies": {
     "@types/node": "^26.6.12",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^4.1.12"
   }
 }

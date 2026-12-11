@@ -30,16 +30,16 @@ export class Client {
   }
 
   /** WHM API 1 call. Root or reseller token only. */
-  async whm(fn: string, params: Params = {}): Promise<any> {
+  async whm(fn: string, params: Params = {}, timeoutMs?: number): Promise<any> {
     if (!this.isWhm) throw new ApiError(`'${fn}' needs a WHM (root or reseller) token. This server uses a cPanel token.`);
-    const body = await this.get(`/json-api/${encodeURIComponent(fn)}`, { "api.version": 1, ...params });
+    const body = await this.request(`/json-api/${encodeURIComponent(fn)}`, { "api.version": 1, ...params }, timeoutMs);
     const meta = body?.metadata;
     if (!meta || meta.result !== 1) throw new ApiError(`WHM ${fn} failed: ${meta?.reason ?? "no metadata in response"}`);
     return body.data ?? {};
   }
 
   /** UAPI call for one account. Works with a WHM token (through uapi_cpanel) or a cPanel token. */
-  async uapi(user: string, module: string, fn: string, params: Params = {}): Promise<any> {
+  async uapi(user: string, module: string, fn: string, params: Params = {}, timeoutMs?: number): Promise<any> {
     this.assertAccount(user);
     let result: any;
     if (this.isWhm) {
@@ -48,10 +48,10 @@ export class Client {
         "cpanel.module": module,
         "cpanel.function": fn,
         ...params,
-      });
+      }, timeoutMs);
       result = data?.uapi;
     } else {
-      result = await this.get(`/execute/${encodeURIComponent(module)}/${encodeURIComponent(fn)}`, params);
+      result = await this.request(`/execute/${encodeURIComponent(module)}/${encodeURIComponent(fn)}`, params, timeoutMs);
     }
     if (!result || result.status !== 1) {
       const errs = (result?.errors ?? []).join("; ") || "unknown error";
@@ -60,14 +60,23 @@ export class Client {
     return result.data;
   }
 
-  private async get(path: string, params: Params): Promise<any> {
+  private async request(path: string, params: Params, timeoutMs: number = 60_000): Promise<any> {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== undefined) qs.append(k, String(v));
-    const url = `https://${this.cfg.host}:${this.cfg.port}${path}?${qs}`;
-    const res = await this.fetchImpl(url, {
-      headers: { Authorization: `${this.cfg.auth} ${this.cfg.user}:${this.cfg.token}` },
-      signal: AbortSignal.timeout(60_000),
-    });
+    // POST keeps passwords out of URLs and server access logs.
+    const url = `https://${this.cfg.host}:${this.cfg.port}${path}`;
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url, {
+        method: "POST",
+        headers: { Authorization: `${this.cfg.auth} ${this.cfg.user}:${this.cfg.token}`, "Content-Type": "application/x-www-form-urlencoded" },
+        body: qs.toString(),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e: any) {
+      const cause = e?.cause?.code ?? e?.cause?.message ?? e?.name;
+      throw new ApiError(`Could not reach ${this.cfg.host}:${this.cfg.port} (${cause ?? e?.message}).` + (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY/.test(String(cause)) ? " Set CPANEL_INSECURE_TLS=1 if the server uses a self-signed certificate." : ""));
+    }
     const text = await res.text();
     if (!res.ok) throw new ApiError(`HTTP ${res.status} from ${path}${res.status === 401 || res.status === 403 ? " (check CPANEL_USER, CPANEL_TOKEN and CPANEL_AUTH)" : ""}`);
     try {

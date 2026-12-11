@@ -15,16 +15,16 @@ export interface ToolDef {
   run: (c: Client, args: any) => Promise<unknown>;
 }
 
-const BOTH: ToolDef["auth"] = ["whm", "cpanel"];
-const optUser = username.optional().describe("cPanel account username. Optional with a cPanel token; with a WHM token give it or a domain.");
+export const BOTH: ToolDef["auth"] = ["whm", "cpanel"];
+export const optUser = username.optional().describe("cPanel account username. Optional with a cPanel token; with a WHM token give it or a domain.");
 
 /** "1990M" -> 1990 */
 const mb = (s: unknown) => (typeof s === "string" ? parseFloat(s) || 0 : Number(s) || 0);
-const b64 = (s: string) => Buffer.from(s, "base64").toString("utf8");
+export const b64 = (s: string) => Buffer.from(s, "base64").toString("utf8");
 const daysLeft = (unix: number) => Math.floor((unix * 1000 - Date.now()) / 86_400_000);
 
 /** Picks the account to act on: explicit user, owner of a domain, or the cPanel token's own user. */
-async function resolveUser(c: Client, args: { user?: string; domain?: string }): Promise<string> {
+export async function resolveUser(c: Client, args: { user?: string; domain?: string }): Promise<string> {
   if (args.user) return args.user;
   if (!c.isWhm) return c.cfg.user;
   if (args.domain) {
@@ -44,14 +44,17 @@ export const tools: ToolDef[] = [
     auth: ["whm"],
     input: {},
     async run(c) {
-      const [ver, load, svc] = await Promise.all([c.whm("version"), c.whm("systemloadavg"), c.whm("servicestatus")]);
-      const services = (svc.service ?? []).filter((s: any) => s.installed && s.enabled);
-      return {
-        cpanel_version: ver.version,
-        load: { one: +load.one, five: +load.five, fifteen: +load.fifteen },
-        services_enabled: services.length,
-        services_down: services.filter((s: any) => !s.running).map((s: any) => s.name),
-      };
+      // Some cPanel builds leak service-check text into servicestatus's HTTP headers, which no strict client can parse.
+      const [ver, load, svc] = await Promise.all([c.whm("version"), c.whm("systemloadavg"), c.whm("servicestatus").catch((e) => e as Error)]);
+      const out: Record<string, unknown> = { cpanel_version: ver.version, load: { one: +load.one, five: +load.five, fifteen: +load.fifteen } };
+      if (svc instanceof Error) {
+        out.services = `unavailable: ${svc.message}. Known cPanel issue with servicestatus over HTTP; check WHM, Service Status.`;
+      } else {
+        const services = (svc.service ?? []).filter((s: any) => s.installed && s.enabled);
+        out.services_enabled = services.length;
+        out.services_down = services.filter((s: any) => !s.running).map((s: any) => s.name);
+      }
+      return out;
     },
   },
   {
@@ -167,7 +170,7 @@ export const tools: ToolDef[] = [
           name: b64(r.dname_b64),
           type: r.record_type,
           ttl: r.ttl,
-          value: (r.data_b64 ?? []).map(b64).join(" "),
+          value: (r.data_b64 ?? []).map(b64).join(r.record_type === "TXT" ? "" : " "),
         }));
       return { zone: a.domain, user, records };
     },

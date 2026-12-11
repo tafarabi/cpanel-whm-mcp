@@ -87,46 +87,89 @@ A reseller token only sees the reseller's own accounts. That is enforced by cPan
 Letting an agent loose on a production host is a bad idea without limits. So:
 
 1. **Read-only by default.** With `CPANEL_MODE` unset, only read tools exist. The agent cannot change anything because the write tools are not registered at all, not merely refused.
-2. **Write tools need `CPANEL_MODE=write`.** (Coming in 0.2: create account, suspend, DNS records, AutoSSL, mailboxes, databases.)
-3. **Destructive tools need `CPANEL_MODE=destructive`** and run as a dry-run first that shows exactly what would be removed. (Coming: terminate account, delete database, mailbox, zone.)
-4. **Allow-list.** `CPANEL_ACCOUNTS=testacct` limits every per-account tool to those accounts, checked before any request is sent. Accounts outside it are also hidden from `list_accounts`.
+2. **Write tools need `CPANEL_MODE=write`:** create account, change plan, suspend, reset password, shell, AutoSSL, DNS records, mailboxes, forwarders, databases.
+3. **Destructive tools need `CPANEL_MODE=destructive`:** terminate account, delete database, delete mailbox, delete DNS zone. The first call never deletes anything. It returns exactly what would be lost (domains, databases, mailboxes, sizes) and a one-time code. Only a second call with that code, for the same target, within 10 minutes, deletes. A code is used up by any attempt, right or wrong.
+4. **Allow-list.** `CPANEL_ACCOUNTS=testacct` limits every tool that touches an account to those accounts, checked before any request is sent, dry-runs included. Accounts outside it are also hidden from `list_accounts`. `create_account` can only create usernames on the list.
 5. **Server output is data.** Domain names, mailbox names and DNS text can contain text aimed at the agent. The server tells the client to treat all tool output as data. Tool availability never depends on anything the server returns.
-6. **Arguments are validated** (usernames, domains, record types) before they reach the API.
+6. **Arguments are validated** (usernames, domains, emails, IPs, record types, database names) before they reach the API. The DNS tool refuses to touch the SOA record.
+7. **No secrets in URLs.** All API calls are POST, so passwords set by the tools do not land in server access logs. Generated passwords are returned once, in the tool result.
+
+A safe way to start with write access, limited to one account:
+
+```bash
+claude mcp add cpanel -e CPANEL_HOST=server.example.com -e CPANEL_USER=root \
+  -e CPANEL_TOKEN=YOUR_API_TOKEN -e CPANEL_MODE=write -e CPANEL_ACCOUNTS=testacct \
+  -- npx -y cpanel-whm-mcp
+```
 
 Also give the token no more power than it needs: a reseller or single-account token where possible, and a separate token for this tool so you can revoke it.
 
-## Tools (0.1, all read-only)
+## Tools
 
-| Tool | Token | What it answers |
+With a WHM token, per-account tools take `user` or any `domain` of the account. With a cPanel token they act on that account only, and WHM-only tools are not offered.
+
+**Read** (always available)
+
+| Tool | Token | What it does |
 | --- | --- | --- |
 | `server_status` | WHM | cPanel version, load average, enabled services that are down |
 | `list_accounts` | WHM | Accounts with plan, owner, disk, suspended; search; sort by disk |
 | `account_details` | both | Owner, plan, IP, shell, suspension, disk and inode use vs limits |
 | `find_domain_owner` | WHM | Which account owns a domain |
+| `list_plans` | WHM | Hosting plans with their limits |
 | `list_domains` | both | Main, addon, parked and subdomains of an account |
-| `dns_zone` | both | Records of a zone, optionally one type |
+| `dns_zone` | both | Records of a zone with line numbers, optionally one type |
 | `check_domain_dns` | both | Does public DNS point the domain at this server |
 | `ssl_status` | both | Certificates, days to expiry, AutoSSL problems |
 | `email_overview` | both | Mailboxes with size and quota, forwarders |
 | `list_databases` | both | Databases with size and users, users with no database |
 | `list_backups` | both | Backups cPanel knows about for an account |
 
-With a WHM token, per-account tools take `user` or any `domain` of the account. With a cPanel token they act on that account only.
+**Write** (`CPANEL_MODE=write`)
+
+| Tool | Token | What it does |
+| --- | --- | --- |
+| `create_account` | WHM | New account; returns login and generated password |
+| `change_plan` | WHM | Move an account to another plan |
+| `suspend_account`, `unsuspend_account` | WHM | Suspend or lift a suspension, with a reason |
+| `reset_password` | WHM | New cPanel password, generated or given |
+| `set_shell` | WHM | SSH shell on or off |
+| `run_autossl` | both | Start an AutoSSL check for an account |
+| `dns_update_records` | both | Add, edit and remove records in one step; shows before and after |
+| `create_mailbox`, `create_forwarder` | both | Email account (with quota) or forwarder |
+| `create_database`, `create_database_user` | both | Database and user, prefix added, optional full grant |
+
+**Destructive** (`CPANEL_MODE=destructive`, dry-run and code first)
+
+| Tool | Token | What it does |
+| --- | --- | --- |
+| `terminate_account` | WHM | Delete an account with all files, mail, databases and DNS |
+| `delete_database` | both | Delete one database |
+| `delete_mailbox` | both | Delete one mailbox and its mail |
+| `delete_dns_zone` | WHM | Delete a leftover zone no account uses |
 
 ## What was tested
 
-- cPanel and WHM 11.134 on CloudLinux 9, as root.
-- All 11 tools were run against that server. The tool logic was checked through the server's own `whmapi1` command, not yet through the HTTPS API with a token.
-- Not tested yet: a reseller token, a cPanel-only token, WHM versions other than 11.134.
-- `npm test` runs unit tests on recorded, scrubbed API responses. No server needed.
+On cPanel and WHM 11.134 (CloudLinux 9), with a root WHM API token, over HTTPS, through a real MCP client:
+
+- Every read tool against a production server.
+- Every write and destructive tool against a throwaway account made for the test, with `CPANEL_ACCOUNTS` set to that account. The run created the account, changed plan, suspended and unsuspended, reset password, toggled shell, ran AutoSSL, added, edited and removed DNS records, created a mailbox, forwarder, database and database user, deleted the mailbox and database, then terminated the account. `delete_dns_zone` was run live only up to its refusal for a zone still in use; its delete path is covered by unit tests only.
+- Safety checks on the same server: write and destructive calls on real accounts outside the allow-list were refused (before any request when the account was named, or after one read-only owner lookup when only a domain was given), wrong and reused confirm codes were refused, and the SOA record and invalid values were refused.
+
+Not tested yet: a reseller token, a cPanel-only token, cPanel versions other than 11.134.
+
+`npm test` runs unit tests on recorded, scrubbed API responses. No server needed.
 
 Reports from other versions and roles are very welcome: open an issue.
 
-## Limits
+## Limits and known issues
 
 - No file management, WordPress tools, malware scanning or migrations yet.
 - `check_domain_dns` uses the DNS resolver of the machine running the tool. Behind Cloudflare or another proxy the A record will not match the server.
 - Server memory and disk totals are not exposed by WHM API 1, so `server_status` does not show them.
+- On some servers WHM's `servicestatus` call writes service check text into its HTTP headers, which no strict HTTP client can read. `server_status` then reports version and load and says the service list is unavailable.
+- `delete_dns_zone` only deletes zones no account uses. cPanel refuses to delete the zone of a domain that is still on an account.
+- `set_shell` turns shell on with whatever shell type the server is configured to give (jailed or normal).
 
 ## Development
 
